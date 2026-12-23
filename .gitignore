@@ -1,0 +1,10 @@
+node_modules
+dist
+.env*
+*.log
+.playwright
+apikey.txt
+*.key
+*.pem
+.yingluo/
+test-results/
