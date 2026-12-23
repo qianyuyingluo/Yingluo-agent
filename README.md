@@ -2,7 +2,15 @@
 
 在 Windows 本机选择项目文件夹，用中文交代任务，审阅文件差异和命令，再让模型继续验证。前端使用 React、TypeScript 和 Vite，本机服务使用 Node.js，默认只监听 127.0.0.1。
 
-## 启动
+## Windows 安装版
+
+在 [GitHub Releases](https://github.com/qianyuyingluo/Yingluo-agent/releases) 下载 x64 安装程序，双击安装到当前用户目录。安装包已包含本地服务所需的 Node.js，项目本身需要的 Git、编译器等工具仍需自行安装。安装程序和启动器未签名，可使用发布页上的 SHA256SUMS.txt 核对下载文件。
+
+从桌面或开始菜单打开，界面在默认浏览器中运行。关闭标签页后本地服务继续运行，通过系统托盘图标可以重新打开或退出。升级和卸载前请先结束任务并退出托盘程序。同一端口已有开发版运行时会打开已有服务。浏览器历史和设置仍保存在原来的浏览器配置中。
+
+安装包不含任何 API 密钥。可在模型连接中填写，或把自己的 DeepSeek 密钥放在 `%LOCALAPPDATA%\Programs\Yingluo Agent\apikey.txt`。卸载不删除自行添加的密钥和浏览器数据。
+
+## 源码启动
 
 推荐 Node.js 24 LTS。双击项目目录里的 **启动.cmd**，浏览器会打开 [本机页面](http://127.0.0.1:5180/)。运行时保持服务窗口开启。关闭窗口将结束服务。也可以在项目目录中运行以下命令。
 
@@ -13,6 +21,8 @@ npm start
 ~~~
 
 如果已经安装依赖并构建过，只需运行 `npm start`。修改源码后重新构建，或使用 `npm run dev` 启动开发模式。两种方式都默认使用 5180 端口，使用其中一种即可。生产服务可用环境变量 `YINGLUO_PORT` 指定其他端口。直接打开 dist/index.html 无法调用本地工具。
+
+在 Windows x64 上构建安装包需要 Node.js 24、Python 3.12 和 requests、Edge、系统自带的 .NET Framework 4.x 编译器。运行 `npm ci` 后执行 `python packaging/build.py`。脚本下载并校验 Node.js 和 NSIS，输出到 release 目录。
 
 ## 第一次使用
 

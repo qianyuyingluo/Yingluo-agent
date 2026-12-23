@@ -8,3 +8,4 @@ apikey.txt
 *.pem
 .yingluo/
 test-results/
+/release/
