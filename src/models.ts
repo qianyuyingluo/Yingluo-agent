@@ -1,8 +1,54 @@
 import type { Settings, ModelConnection } from './agent'
 import { apiUrl, deepEndpoint, usesFileKey } from '../shared/endpoint.mjs'
 export { usesFileKey }
+import { modelWindow, policy, type Prices } from '../shared/context.mjs'
 
-export type ModelRow = { id: string; name: string; vision: boolean; efforts?: Record<string, string> | false }
+export type ModelRow = {
+  id: string
+  name: string
+  vision: boolean
+  efforts?: Record<string, string> | false
+  maxK?: number
+  windowK?: number
+  prices?: Prices
+}
+export function modelKey(s: Pick<ModelConnection, 'endpoint' | 'model'>) {
+  return JSON.stringify([s.endpoint.trim().replace(/\/+$/, ''), s.model.trim()])
+}
+export function activeWindow(s: Settings, windows?: Record<string, number>) {
+  return modelWindow(current(s), windows?.[modelKey(s)])
+}
+export function summaryOptions(s: Settings) {
+  return savedConnections(s).flatMap((item, i) =>
+    item.models
+      .filter((m) => m.id)
+      .map((m) => {
+        const target = selectModel(activate(s, i), m)
+        return { key: modelKey(target), label: connectionLabel(item) + ' · ' + modelLabel(target), target }
+      }),
+  )
+}
+export function runtimeConfig(s: Settings, windows?: Record<string, number>) {
+  const { max, windowK } = activeWindow(s, windows)
+  const summary = s.context.summaryModel
+  const other =
+    summary && summary !== 'local' ? summaryOptions(s).find((row) => row.key === summary)?.target : undefined
+  return {
+    ...connection(s),
+    stream: s.stream,
+    rounds: s.rounds,
+    system: s.system,
+    context: { ...s.context, maxK: max, windowK, summaryModel: summary && !other ? 'local' : summary },
+    prices: current(s).prices,
+    summaryConnection: other
+      ? {
+          ...connection(other),
+          prices: current(other).prices,
+          context: { maxK: activeWindow(other).max, windowK: activeWindow(other).base },
+        }
+      : undefined,
+  }
+}
 export function newRow(id: string, address: string): ModelRow {
   return { id, name: '', vision: !(usesFileKey(address) && id === 'deepseek-v4-pro') }
 }
@@ -115,21 +161,28 @@ export function restoreSettings(defaults: Settings, prior: Prior, hasKey: boolea
   const saved = prior.effort === 'off' ? 'none' : prior.effort
   const effort =
     saved !== undefined && effortLevels(endpoint).includes(saved) ? saved : defaultEffort(endpoint)
-  const models: ModelRow[] = Array.isArray(prior.models)
-    ? prior.models.map((m) => ({
-        id: m.id,
-        name: m.name || '',
-        vision: m.vision !== false,
-        efforts: m.efforts,
-      }))
-    : []
+  function restored(list?: ModelRow[]): ModelRow[] {
+    if (!Array.isArray(list)) return []
+    return list.map((m) => ({
+      id: m.id,
+      name: m.name || '',
+      vision: m.vision !== false,
+      efforts: m.efforts,
+      maxK: m.maxK,
+      windowK: m.windowK,
+      prices: m.prices
+        ? { input: m.prices.input, output: m.prices.output, cached: m.prices.cached }
+        : undefined,
+    }))
+  }
+  const models = restored(prior.models)
   if (model && !models.some((m) => m.id === model)) models.push(newRow(model, endpoint))
   const others = Array.isArray(prior.others)
     ? prior.others.map((row) => ({
         endpoint: row.endpoint,
         label: row.label || '',
         key: '',
-        models: row.models,
+        models: restored(row.models),
         model: row.model,
         effort: row.effort ?? defaultEffort(row.endpoint),
       }))
@@ -138,6 +191,7 @@ export function restoreSettings(defaults: Settings, prior: Prior, hasKey: boolea
   const slot = Number.isInteger(selected) && selected >= 0 && selected <= others.length ? selected : 0
   const result = {
     ...defaults,
+    context: policy(prior.context),
     ...general,
     endpoint,
     model,

@@ -9,6 +9,8 @@ import {
   type Attachment,
 } from './local'
 import { CodeXml, Feather, ListChecks, TextQuote } from 'lucide-react'
+import { policy, type Policy } from '../shared/context.mjs'
+import type { Checkpoint, WindowStats } from './local'
 
 export const prompts = [
   { name: '写作润色', Icon: Feather, text: '请帮我润色下面这段文字，保留原意，让表达更自然、简洁。\n\n' },
@@ -31,6 +33,7 @@ export type ModelConnection = {
   effort: string
 }
 export type Settings = ModelConnection & {
+  context: Policy
   others: ModelConnection[]
   slot: number
   accent: string
@@ -42,6 +45,7 @@ export type Settings = ModelConnection & {
   stream: boolean
 }
 export const defaults: Settings = {
+  context: policy(),
   accent: palette[0][1],
   theme: 'light',
   sendKey: 'Enter',
@@ -60,6 +64,9 @@ export const defaults: Settings = {
 }
 
 export type Message = {
+  id?: string
+  notice?: string
+  finalText?: string
   role: 'assistant' | 'user'
   content: string
   file?: { name: string; text: string }
@@ -72,6 +79,10 @@ export type Message = {
   agent?: string
 }
 export type Conversation = {
+  windows?: Record<string, number>
+  checkpoints?: Checkpoint[]
+  stats?: WindowStats
+  extraUsage?: Usage[]
   id: string
   title: string
   messages: Message[]

@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from 'react'
 import { Check, LoaderCircle, ListFilter, Plus, Trash2, ChevronRight } from 'lucide-react'
 import { local } from './local'
+import { ModelContext } from './ContextSettings'
 import type { Settings } from './agent'
 import {
   activate,
@@ -358,6 +359,7 @@ export function ModelManager({
             </div>
           )}
         </details>
+        <ModelContext row={row} key={'window-'+index} update={update}/>
       </div>
     </div>
   )

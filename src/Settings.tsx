@@ -4,6 +4,7 @@ import { palette, isHex } from './theme'
 import { complete, errorMessage, type Settings } from './agent'
 import { connection, normalizeRow, activate, savedConnections, connectionLabel } from './models'
 import { ModelManager } from './ModelManager'
+import { PolicySettings } from './ContextSettings'
 
 export function Modal({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
   const dialog = useRef<HTMLDialogElement>(null)
@@ -129,7 +130,7 @@ export function SettingsPanel({
   return (
     <Modal title="设置" close={close}>
       <div className="tabs">
-        {['通用', '模型连接', '助手指令'].map((item, i) => (
+        {['通用', '模型连接', '上下文', '助手指令'].map((item, i) => (
           <button
             key={item}
             aria-pressed={page === i}
@@ -222,7 +223,7 @@ export function SettingsPanel({
             </label>
             <div className="row data">
               <div>
-                对话记录<small>仅保存在当前浏览器</small>
+                对话记录<small>保存在当前浏览器和本机索引</small>
               </div>
               {confirm ? (
                 <div className="inline">
@@ -279,7 +280,8 @@ export function SettingsPanel({
             </div>
           </>
         )}
-        {page === 2 && (
+        {page === 2 && <PolicySettings settings={form} change={(context) => edit({ context })} />}
+        {page === 3 && (
           <label>
             自定义系统提示词
             <textarea

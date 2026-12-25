@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { createModel } from './model.mjs'
 import { cleanPath, commit, propose, readEntry, resolveEntry, scan } from './workspace.mjs'
 import { runCommand, shellName } from './native.mjs'
+import { LoopGuard, TaskMemory } from './evidence.mjs'
 
 const string = { type: 'string' },
   num = { type: 'integer', minimum: 1 },
@@ -30,7 +31,7 @@ function needsReview(permission, project, change) {
   )
 }
 
-export function toolsFor(permission, vision) {
+export function toolsFor(permission, vision, history = false) {
   const reads = [
     tool(
       'list_files',
@@ -68,6 +69,24 @@ export function toolsFor(permission, vision) {
       ['steps'],
     ),
   ]
+  if (history) {
+    reads.push(
+      tool(
+        'search_history',
+        '按关键词检索本次对话中早期的消息和已执行操作，返回记录 ID。',
+        { query: string },
+        ['query'],
+      ),
+    )
+    reads.push(
+      tool(
+        'read_history',
+        '按记录 ID 取回本次对话的原始消息或工具结果，支持从字符偏移量 start 继续读取。',
+        { id: string, start: num },
+        ['id'],
+      ),
+    )
+  }
   if (vision)
     reads.push(tool('view_image', '查看项目内的 PNG、JPEG、WebP 或 GIF 图片内容。', { path: file }, ['path']))
   if (permission === 'read') return reads
@@ -129,6 +148,7 @@ export class Reviews {
 async function execute(call, ctx) {
   const { signal, project, model, emit, undo, reviews, observed, permission } = ctx
   const step = { id: randomUUID(), name: call.name, label: '', state: 'running' }
+  ctx.step = step
   const update = (changes) => {
     Object.assign(step, changes)
     emit({ type: 'step', step: { ...step } })
@@ -157,6 +177,16 @@ async function execute(call, ctx) {
     const finish = (output, extra = {}) => {
       update({ state: 'done', output: compact(output, 5000), ...extra })
       return output
+    }
+    if (call.name === 'search_history') return finish(ctx.memory.search(args.query))
+    if (call.name === 'read_history') {
+      step.label = String(args.id)
+      const result = ctx.memory.read(args.id, model.vision, args.start)
+      if (Array.isArray(result)) {
+        finish('已读取历史图片', { snapshot: result[0].image_url })
+        return result
+      }
+      return finish(result)
     }
     if (['list_files', 'search_text'].includes(call.name)) {
       const content = call.name === 'search_text'
@@ -197,7 +227,7 @@ async function execute(call, ctx) {
     if (call.name === 'view_image') {
       const { image } = await readEntry(project, args.path, true)
       if (!image) throw Error('这不是支持的图片。')
-      finish('已读取图片')
+      finish('已读取图片', { snapshot: image })
       return [{ type: 'input_image', image_url: image }]
     }
     if (call.name === 'update_plan') {
@@ -231,7 +261,7 @@ async function execute(call, ctx) {
       Object.assign(step, { cwd: target.file, shell: shellName })
       const automatic =
         permission === 'full' || (permission === 'auto' && diagnostics.has(args.command.trim().toLowerCase()))
-      if (!automatic && !(await review())) return step.output
+      if ((!automatic || ctx.repeatedCommand) && !(await review())) return step.output
       signal.throwIfAborted()
       update({ state: 'running' })
       const result = await runCommand(project, args.command, cwd, signal, model.redact, (output) =>
@@ -276,13 +306,26 @@ export async function runAgent({
   undo,
   reviews,
   cache,
+  session = {},
   modelFactory = createModel,
 }) {
   if (!['read', 'ask', 'auto', 'full'].includes(permission)) throw Error('未知的工作区权限。')
-  const model = await modelFactory(config, messages, cache, project?.id)
-  const tools = project ? toolsFor(permission, model.vision) : []
+  const memory = new TaskMemory({
+    archive: session.archive,
+    refs: session.refs,
+    messages,
+    redact: String,
+    enabled: config.context?.evidence !== false,
+  })
+  const guard = config.context && config.context.loops !== false ? new LoopGuard() : undefined
+  const model = await modelFactory(config, messages, cache, project?.id, { ...session, emit, memory })
+  memory.redact = model.redact
+  const tools = project
+    ? toolsFor(permission, model.vision, !!session.archive && config.context?.evidence !== false)
+    : []
   const ctx = {
     model,
+    memory,
     project,
     permission,
     signal,
@@ -300,7 +343,7 @@ export async function runAgent({
     errors = 0
   for (let round = 1; round <= limit + 1; round++) {
     signal.throwIfAborted()
-    const final = round > limit || ctx.denied || errors >= 5
+    const final = round > limit || ctx.denied || errors >= 5 || !!ctx.loop
     emit({ type: 'phase', round, final })
     let started = false
     const result = await model.step(final ? [] : tools, signal, (chunk) => {
@@ -313,7 +356,7 @@ export async function runAgent({
     input += u.input_tokens ?? u.prompt_tokens ?? 0
     output += u.output_tokens ?? u.completion_tokens ?? 0
     cached += u.input_tokens_details?.cached_tokens ?? 0
-    emit({ type: 'usage', usage: { input, output, cached, round } })
+    if (!model.managedUsage) emit({ type: 'usage', usage: { input, output, cached, round } })
     if (!result.calls.length) {
       if (result.turn) emit({ type: 'context', turn: result.turn })
       return
@@ -321,13 +364,25 @@ export async function runAgent({
     if (final || !tools.length) throw Error('本轮没有可执行的工具。')
     for (const call of result.calls) {
       signal.throwIfAborted()
-      if (ctx.denied || errors >= 5) {
+      if (ctx.denied || errors >= 5 || ctx.loop) {
         model.result(call, '未执行，当前操作已停止。')
         continue
       }
+      const check = guard?.before(call)
+      if (check?.stop) {
+        ctx.loop = true
+        const notice = '同一操作已重复得到三次相同结果，已停止继续调用工具。'
+        emit({ type: 'notice', text: notice })
+        model.result(call, notice)
+        continue
+      }
+      ctx.repeatedCommand = check?.review
       const answer = await execute(call, ctx)
-      model.result(call, answer)
-      errors = typeof answer === 'string' && answer.startsWith('操作失败：') ? errors + 1 : 0
+      if (check) guard.after(check, answer, ctx.step)
+      signal.throwIfAborted()
+      memory.save(ctx.step, answer)
+      model.result(call, answer, ctx.step.id)
+      errors = ctx.step.state === 'failed' ? errors + 1 : 0
     }
   }
 }

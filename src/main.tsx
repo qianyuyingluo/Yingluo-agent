@@ -60,6 +60,8 @@ import {
   local,
   fileInput,
   attachments,
+  storedFile,
+  isPicture,
   accepts,
   runLocal,
   modes,
@@ -72,9 +74,11 @@ import {
 import { ProjectDialog, ProjectPanel, TaskLog, type Recent } from './Workspace'
 import './style.css'
 import './project.css'
-import { restoreSettings, preferences, current as currentModel } from './models'
+import { restoreSettings, preferences, current as currentModel, modelKey, activeWindow } from './models'
 import { ModelPicker } from './ModelPicker'
+import { ContextMeter, CompactNote } from './ContextMeter'
 import './models.css'
+import './context.css'
 const store = createStore('yingluo-agent', 'conversations')
 const projectPrompts = [
   { name: '探索项目', Icon: ScanSearch, text: '请浏览当前项目，概括它的用途、核心模块和启动方式。' },
@@ -103,6 +107,48 @@ function read<T>(key: string, fallback: T): T {
     return fallback
   }
 }
+function ChatImage({ file, zoom = false }: { file: Attachment; zoom?: boolean }) {
+  const [url, setUrl] = useState(file.image)
+  useEffect(() => {
+    if (!file.blob) {
+      setUrl(file.image)
+      return
+    }
+    const src = URL.createObjectURL(file.blob)
+    setUrl(src)
+    return () => URL.revokeObjectURL(src)
+  }, [file])
+  return (
+    <img className={zoom ? 'zoom' : undefined} loading={zoom ? 'eager' : 'lazy'} src={url} alt={file.name} />
+  )
+}
+function ViewedImages({
+  files,
+  show,
+}: {
+  files: Attachment[]
+  show: (file: Attachment, files: Attachment[]) => void
+}) {
+  const [open, setOpen] = useState(true)
+  return (
+    <div className="viewed">
+      <button className="viewed-title" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Photo />
+        已查看 {files.length} 张图像
+        <ChevronDown />
+      </button>
+      {open && (
+        <div className="viewed-rail">
+          {files.map((file, i) => (
+            <button key={i} title={file.name} onClick={() => show(file, files)}>
+              <ChatImage file={file} />
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
 function Answer({
   message,
   review,
@@ -110,7 +156,9 @@ function Answer({
   busy,
   copy,
   openFile,
+  show,
 }: {
+  show: (file: Attachment, files: Attachment[]) => void
   openFile?: (path: string, line?: number) => void
   message: Message
   review: (id: string, allow: boolean) => Promise<void>
@@ -203,7 +251,19 @@ function Answer({
   let pos = 0
   for (const [at, items] of groups) {
     if (at > pos) blocks.push(markdown(message.content.slice(pos, at), 'md-' + pos))
-    blocks.push(<TaskLog key={'log-' + at} steps={items} review={review} undo={undo} busy={busy} />)
+    for (let i = 0; i < items.length;) {
+      const start = i
+      const pictures = !!items[i].picture
+      while (i < items.length && !!items[i].picture === pictures) i++
+      const run = items.slice(start, i)
+      blocks.push(
+        pictures ? (
+          <ViewedImages key={run[0].id} files={run.map((s) => s.picture!)} show={show} />
+        ) : (
+          <TaskLog key={run[0].id} steps={run} review={review} undo={undo} busy={busy} />
+        ),
+      )
+    }
     pos = at
   }
   if (pos < message.content.length) blocks.push(markdown(message.content.slice(pos), 'md-' + pos))
@@ -289,10 +349,21 @@ function App({
   const [toast, setToast] = useState('')
   const foreground = useRef(chat.id)
   const jobs = useRef(
-    new Map<string, { request: AbortController; current: Conversation; private: boolean }>(),
+    new Map<
+      string,
+      {
+        id: string
+        request: AbortController
+        current: Conversation
+        private: boolean
+        manual?: boolean
+        model: string
+      }
+    >(),
   )
   const [tasks, setTasks] = useState<Record<string, 'running' | 'waiting'>>({})
   const busy = !!tasks[chat.id]
+  const [compacting, setCompacting] = useState<Record<string, boolean>>({})
   function mark(id: string, status?: 'running' | 'waiting') {
     setTasks((old) => {
       if (old[id] === status) return old
@@ -344,7 +415,13 @@ function App({
     const messages = items.flatMap((c) => c.messages)
     const turns = messages.map((m) => m.turn).filter(Boolean)
     const changes = messages.flatMap((m) => m.steps?.map((s) => s.undoId).filter(Boolean) ?? [])
-    if (turns.length || changes.length) void local('forget', { turns, changes }).catch(() => {})
+    if (items.length)
+      void local('forget', {
+        turns,
+        changes,
+        chats: items.map((c) => c.id),
+        temporary: items.length === 1 && temporary && items[0].id === chat.id,
+      }).catch(() => notify('本机索引清理失败，请检查本地服务。'))
   }
   function saveChat(next: Conversation) {
     setHistory((items) => [next, ...items.filter((c) => c.id !== next.id)])
@@ -476,7 +553,7 @@ function App({
   function openChat(next = fresh(), temp = false, discard = false) {
     if (temporary) forgetData([chat])
     const previous = jobs.current.get(chat.id)
-    if (previous && (temporary || discard || !project)) {
+    if (previous && (temporary || discard || (!project && !previous.manual))) {
       if (!temporary && !discard) {
         const paused = {
           ...chat,
@@ -643,6 +720,96 @@ function App({
       setLoading(false)
     }
   }
+  function adjustWindow(n?: number) {
+    const key = modelKey(settings)
+    const windows = { ...chat.windows }
+    if (n === undefined || n === activeWindow(settings).base) delete windows[key]
+    else windows[key] = n
+    const next = { ...chat, windows }
+    setChat(next)
+    const job = jobs.current.get(chat.id)
+    if (job) {
+      job.current = next
+      if (job.model === key)
+        void local('window', {
+          id: job.id,
+          chat: chat.id,
+          windowK: activeWindow(settings, windows).windowK,
+        }).catch(() => notify('长度将在下一次发送时生效。'))
+    } else if (!temporary && !empty) saveChat(next)
+  }
+  function autoCompress(auto: boolean) {
+    configure({ ...settings, context: { ...settings.context, auto } })
+    const job = jobs.current.get(chat.id)
+    if (job)
+      void local('window', { id: job.id, chat: chat.id, auto }).catch(() =>
+        notify('设置将在下一次发送时生效。'),
+      )
+  }
+  async function compactNow() {
+    const previous = jobs.current.get(chat.id)
+    if (previous) {
+      try {
+        await local('window', { id: previous.id, chat: chat.id, compact: true })
+        notify('已安排在下一轮请求前压缩')
+      } catch {
+        notify('当前任务已结束，请再次点击压缩')
+      }
+      return
+    }
+    if (!settings.model || !chat.messages.length || busy) return
+    if (project && !project.id) {
+      notify('请重新打开项目文件夹')
+      return
+    }
+    const request = new AbortController()
+    const job = {
+      id: id(),
+      request,
+      current: chat,
+      private: temporary,
+      manual: true,
+      model: modelKey(settings),
+    }
+    jobs.current.set(chat.id, job)
+    mark(chat.id, 'running')
+    setCompacting((c) => ({ ...c, [chat.id]: true }))
+    const prior = chat.extraUsage ?? []
+    try {
+      await runLocal(
+        settings,
+        chat.messages,
+        request.signal,
+        (event) => {
+          if (jobs.current.get(chat.id) !== job) return
+          const c = job.current
+          if (event.type === 'window') job.current = { ...c, stats: event.stats }
+          if (event.type === 'usage') job.current = { ...c, extraUsage: [...prior, event.usage] }
+          if (event.type === 'compacted')
+            job.current = {
+              ...c,
+              checkpoints: [...(c.checkpoints ?? []), { ...event.checkpoint, anchor: c.messages.at(-1)?.id }],
+            }
+          if (foreground.current === chat.id) setChat(job.current)
+        },
+        project,
+        permission,
+        temporary,
+        undefined,
+        { id: job.id, chat, manual: true },
+      )
+      if (foreground.current === chat.id) notify('已压缩上下文，原始对话已保留')
+    } catch (err) {
+      if (foreground.current === chat.id) notify(request.signal.aborted ? '已停止压缩' : errorMessage(err))
+    } finally {
+      if (jobs.current.get(chat.id) === job) {
+        jobs.current.delete(chat.id)
+        if (!temporary) saveChat(job.current)
+        mark(chat.id)
+      }
+      setCompacting((c) => ({ ...c, [chat.id]: false }))
+    }
+  }
   async function send(retry = false) {
     if (busy || loading || (!retry && !input.trim() && !files.length)) return
     if (project && !project.id) {
@@ -659,14 +826,21 @@ function App({
     }
     const messages: Message[] = retry
       ? chat.messages.slice(0, -1)
-      : [...chat.messages, { role: 'user', content: input.trim(), files }]
+      : [...chat.messages, { id: id(), role: 'user', content: input.trim(), files: files.map(storedFile) }]
     const current: Conversation = {
       ...chat,
+      checkpoints: retry
+        ? chat.checkpoints?.filter((c) => c.anchor !== chat.messages.at(-1)?.id)
+        : chat.checkpoints,
+      extraUsage:
+        retry && chat.messages.at(-1)?.usage
+          ? [...(chat.extraUsage ?? []), chat.messages.at(-1)!.usage!]
+          : chat.extraUsage,
       title: chat.title || (input.trim() || files[0]?.name || '项目任务').slice(0, 42),
       messages,
     }
     const request = new AbortController()
-    const job = { request, current, private: temporary }
+    const job = { id: id(), request, current, private: temporary, model: modelKey(settings) }
     jobs.current.set(chat.id, job)
     const isLive = () => jobs.current.get(chat.id) === job
     setMenu('')
@@ -676,9 +850,10 @@ function App({
       setFiles([])
     }
     stick.current = true
-    const answer: Message = { role: 'assistant', content: '', agent: agents[chat.agent].name }
+    const answer: Message = { id: id(), role: 'assistant', content: '', agent: agents[chat.agent].name }
+    let finalStart = 0
     function render() {
-      const next = { ...current, messages: [...messages, { ...answer }] }
+      const next = { ...current, windows: job.current.windows, messages: [...messages, { ...answer }] }
       job.current = next
       if (foreground.current === chat.id) setChat(next)
       return next
@@ -696,6 +871,24 @@ function App({
           request.signal,
           (event) => {
             if (!isLive()) return
+            if (event.type === 'phase') finalStart = answer.content.length
+            if (event.type === 'window') current.stats = event.stats
+            if (event.type === 'notice') {
+              answer.notice = event.text
+              setCompacting((c) => ({ ...c, [chat.id]: false }))
+            }
+            if (event.type === 'compacting') {
+              answer.phase = '正在压缩上下文…'
+              setCompacting((c) => ({ ...c, [chat.id]: true }))
+            }
+            if (event.type === 'compacted') {
+              current.checkpoints = [
+                ...(current.checkpoints ?? []),
+                { ...event.checkpoint, anchor: answer.id },
+              ]
+              answer.phase = '正在继续任务…'
+              setCompacting((c) => ({ ...c, [chat.id]: false }))
+            }
             if (event.type === 'phase')
               answer.phase = event.final
                 ? '正在汇总结果…'
@@ -712,7 +905,10 @@ function App({
               const steps = answer.steps ?? []
               const index = positions.get(event.step.id) ?? steps.length
               positions.set(event.step.id, index)
-              const step = { ...event.step, offset: steps[index]?.offset ?? answer.content.length }
+              const { snapshot, ...details } = event.step
+              const step: Step = { ...details, offset: steps[index]?.offset ?? answer.content.length }
+              if (snapshot && step.state === 'done')
+                step.picture = storedFile({ name: step.label, image: snapshot })
               mark(chat.id, step.state === 'waiting' ? 'waiting' : 'running')
               answer.steps = steps.slice()
               answer.steps[index] = step
@@ -739,7 +935,9 @@ function App({
           permission,
           temporary,
           access,
+          { id: job.id, chat: current },
         )
+        if (finalStart > 0) answer.finalText = answer.content.slice(finalStart).trimStart()
       } else
         await complete(settings, chat.agent, messages, request.signal, (chunk) => {
           if (!isLive()) return
@@ -754,6 +952,7 @@ function App({
         : errorMessage(err)
     } finally {
       clearTimeout(timeout)
+      setCompacting((c) => ({ ...c, [chat.id]: false }))
       if (isLive()) {
         jobs.current.delete(chat.id)
         Object.assign(answer, stopped(answer))
@@ -786,7 +985,9 @@ function App({
       notify('复制失败，请检查浏览器权限')
     }
   }
-  const showPicture = (file: Attachment) => {
+  const [album, setAlbum] = useState<Attachment[]>([])
+  const showPicture = (file: Attachment, files: Attachment[] = []) => {
+    setAlbum(files)
     setZoom(file)
     setModal('image')
   }
@@ -796,6 +997,8 @@ function App({
   const choose = (key: string) => setMenu(menu === key ? '' : key)
   const close = () => {
     setPreview(undefined)
+    setAlbum([])
+    setZoom(undefined)
     setModal('')
   }
   return (
@@ -958,7 +1161,7 @@ function App({
                     </button>
                   )
                 })}
-                <button onClick={() => openSettings(2)}>
+                <button onClick={() => openSettings(3)}>
                   <Settings2 />
                   助手指令
                 </button>
@@ -1015,14 +1218,14 @@ function App({
                     {m.role === 'user' ? (
                       <div>
                         {attachments(m).map((f, j) =>
-                          f.image ? (
+                          isPicture(f) ? (
                             <button
                               key={j}
                               className="sent-image"
                               title="查看原图"
                               onClick={() => showPicture(f)}
                             >
-                              <img src={f.image} alt={f.name} />
+                              <ChatImage file={f} />
                             </button>
                           ) : (
                             <strong key={j}>
@@ -1039,11 +1242,18 @@ function App({
                           key={chat.id + '-' + i}
                           openFile={project ? openFile : undefined}
                           message={m}
+                          show={showPicture}
                           review={review}
                           undo={confirmUndo}
                           busy={busy}
                           copy={copy}
                         />
+                        {m.notice && <div className="task-notice">{m.notice}</div>}
+                        {chat.checkpoints
+                          ?.filter((c) => c.anchor === m.id)
+                          .map((c) => (
+                            <CompactNote key={c.id} checkpoint={c} />
+                          ))}
                         {m.phase && (
                           <div className="phase">
                             <LoaderCircle className="spin" />
@@ -1080,7 +1290,10 @@ function App({
                             >
                               {m.usage.round} 轮
                               {m.usage.input + m.usage.output > 0
-                                ? ' · ' + (m.usage.input + m.usage.output).toLocaleString() + ' tokens'
+                                ? ' · ' +
+                                  (m.usage.estimated ? '约 ' : '') +
+                                  (m.usage.input + m.usage.output).toLocaleString() +
+                                  ' tokens'
                                 : ''}
                             </small>
                           )}
@@ -1190,6 +1403,22 @@ function App({
                   <Paperclip />
                 </button>
                 <i />
+                <ContextMeter
+                  key={chat.id}
+                  settings={settings}
+                  chat={chat}
+                  draft={input}
+                  files={files}
+                  open={menu === 'context'}
+                  toggle={() => choose('context')}
+                  setWindow={adjustWindow}
+                  reset={() => adjustWindow()}
+                  compact={compactNow}
+                  auto={autoCompress}
+                  busy={busy}
+                  compressing={!!compacting[chat.id]}
+                  configure={() => openSettings(2)}
+                />
                 <ModelPicker
                   settings={settings}
                   menu={menu}
@@ -1198,7 +1427,7 @@ function App({
                   configure={configure}
                   open={() => openSettings(1)}
                 />
-                <button className="icon tune" title="助手指令" onClick={() => openSettings(2)}>
+                <button className="icon tune" title="助手指令" onClick={() => openSettings(3)}>
                   <Settings2 />
                 </button>
                 {busy ? (
@@ -1353,7 +1582,16 @@ function App({
       )}
       {modal === 'image' && zoom && (
         <Modal title={zoom.name} close={close}>
-          <img className="zoom" src={zoom.image} alt={zoom.name} />
+          <ChatImage file={zoom} zoom />
+          {album.length > 1 && (
+            <div className="viewed-controls">
+              <button onClick={() => setZoom(album[(album.indexOf(zoom) + album.length - 1) % album.length])}>
+                上一张
+              </button>
+              {album.indexOf(zoom) + 1} / {album.length}
+              <button onClick={() => setZoom(album[(album.indexOf(zoom) + 1) % album.length])}>下一张</button>
+            </div>
+          )}
         </Modal>
       )}
       {modal === 'settings' && (
@@ -1454,6 +1692,7 @@ async function start() {
       localStorage.removeItem(chatKey)
     } catch {}
   }
+  for (const c of initial) for (const m of c.messages) m.id ??= id()
   createRoot(document.getElementById('root')!).render(
     <App initial={initial} connected={!!session} hasKey={!!session?.hasKey} />,
   )

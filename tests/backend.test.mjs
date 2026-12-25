@@ -362,27 +362,37 @@ test('long calls retain user input and only complete batches of parallel tool ca
     res.setHeader('Content-Type', 'application/json')
     res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '', tool_calls } }] }))
   })
-  const model = await createModel({ mode: 'api', endpoint, model: 'test', system: 'custom', stream: false }, [
-    { role: 'user', content: 'go' },
-  ])
+  const model = await createModel(
+    {
+      mode: 'api',
+      endpoint,
+      model: 'test',
+      system: 'custom',
+      stream: false,
+      context: { windowK: 64, summaryModel: 'local' },
+    },
+    [{ role: 'user', content: 'go' }],
+  )
   for (let i = 0; i < 4; i++) {
     const result = await model.step([], new AbortController().signal, () => {})
-    for (const call of result.calls) model.result(call, 'x'.repeat(75000))
+    for (const call of result.calls) model.result(call, call.id + ' ' + 'x'.repeat(75000))
   }
   const last = samples.at(-1)
-  assert.deepEqual(last.slice(0, 2), [
+  assert.match(last[1].content, /历史摘要/)
+  const active = last.filter((_, i) => i !== 1)
+  assert.deepEqual(active.slice(0, 2), [
     { role: 'system', content: 'custom' },
     { role: 'user', content: 'go' },
   ])
-  assert.equal(last.length, 8)
+  assert.equal(active.length, 8)
   for (const [i, num] of [
     [2, 2],
     [5, 3],
   ]) {
-    const ids = last[i].tool_calls.map((c) => c.id)
+    const ids = active[i].tool_calls.map((c) => c.id)
     assert.deepEqual(ids, [num + '-1', num + '-2'])
     assert.deepEqual(
-      last.slice(i + 1, i + 3).map((m) => m.tool_call_id),
+      active.slice(i + 1, i + 3).map((m) => m.tool_call_id),
       ids,
     )
   }

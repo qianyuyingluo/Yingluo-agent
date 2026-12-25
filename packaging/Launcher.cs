@@ -9,7 +9,7 @@ using System.Reflection;
 
 [assembly: AssemblyTitle("Yingluo Agent")]
 [assembly: AssemblyCompany("qianyuyingluo")]
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.1.0")]
 
 class Launcher {
     const string StopName = @"Local\YingluoAgent.Exit";
@@ -27,7 +27,7 @@ class Launcher {
             req.Timeout = 700;
             using (var res = req.GetResponse())
             using (var reader = new StreamReader(res.GetResponseStream()))
-                return reader.ReadToEnd().Contains("Yingluo Agent");
+                return res.Headers["X-Yingluo-Edition"] == "installed" && reader.ReadToEnd().Contains("Yingluo Agent");
         } catch { return false; }
     }
     [STAThread]
@@ -43,11 +43,18 @@ class Launcher {
         url = "http://127.0.0.1:" + port + "/";
         bool owner;
         using (var stop = new EventWaitHandle(false,EventResetMode.ManualReset,StopName,out owner)) {
-            if (!owner) { Open(); return 0; }
+            if (!owner) {
+                for (int i=0; i<50; i++) {
+                    if (Ready()) { Open(); return 0; }
+                    Thread.Sleep(200);
+                }
+                MessageBox.Show("已有实例未就绪，请从托盘退出旧版本后重试。", "Yingluo Agent");
+                return 1;
+            }
             try {
                 if (Ready()) { Open(); return 0; }
                 var root = AppDomain.CurrentDomain.BaseDirectory;
-                var start = new ProcessStartInfo(Path.Combine(root,"node.exe"), "server/start.mjs");
+                var start = new ProcessStartInfo(Path.Combine(root,"node.exe"), "server/start.mjs --installed");
                 start.WorkingDirectory = root;
                 start.UseShellExecute = false;
                 start.CreateNoWindow = true;
