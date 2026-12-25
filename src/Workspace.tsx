@@ -74,9 +74,9 @@ export function ProjectDialog({
   return (
     <Modal title="打开项目" close={close}>
       <div className="open-project">
-        <button className="browse" onClick={() => open()} disabled={pending}>
+        <button className="browse" onClick={() => pending ? request.current?.abort() : open()}>
           {pending ? <LoaderCircle className="spin" /> : <FolderOpen />}
-          {pending ? '正在选择文件夹…' : '选择本地文件夹'}
+          {pending ? '正在选择文件夹… 点击取消' : '选择本地文件夹'}
         </button>
         <form
           onSubmit={(e) => {
@@ -141,6 +141,8 @@ const labels: Record<string, [string, typeof File]> = {
   list_files: ['浏览目录', FolderTree],
   search_text: ['搜索代码', Search],
   read_file: ['读取文件', FileSearch],
+  search_history: ['搜索历史', History],
+  read_history: ['读取历史', History],
   view_image: ['查看图片', FileImage],
   update_plan: ['更新计划', ListChecks],
   write_file: ['写入文件', FilePlus2],

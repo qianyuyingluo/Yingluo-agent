@@ -11,6 +11,7 @@ const workspace = path.join(temp, '用户项目 with spaces')
 const file = path.join(workspace, 'calc.ts')
 const original = 'export const value = 10;\n'
 const reqs = []
+process.env.YINGLUO_DATA_DIR=':memory:'
 const failures = []
 const server = createServer(async (req, res) => {
   let data = ''
@@ -33,6 +34,11 @@ const server = createServer(async (req, res) => {
       ],
     }
   }
+  if (text === '查看图组' && !count) {
+    message = {role:'assistant', content:'', tool_calls: Array.from({length: 4}, (_,i) => ({
+      id:'image'+i, type:'function', function:{name:'view_image',arguments:JSON.stringify({path:i+'.png'})}
+    }))}
+  }
   if (text === '读取再修改' || text === '只读挑战') {
     if (!count) call('read_file', { path: 'calc.ts' }, '先检查文件。')
     if (count === 1) call('edit_file', { path: 'calc.ts', old_text: '10', new_text: '20' })
@@ -49,7 +55,7 @@ const server = createServer(async (req, res) => {
     call('update_plan', { steps: [{ text: '构建测试', status: 'completed' }] })
   if (last.role === 'tool' && text === '只读挑战')
     assert(!body.tools?.some((tool) => tool.function.name === 'write_file'))
-  if (body.stream) {
+  if (body.stream && text !== '查看图组') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     const sse = (choice) => res.write('data: ' + JSON.stringify({ choices: [choice] }) + '\r\n\r\n')
     if (message.content) sse({ delta: { content: message.content } })
@@ -242,6 +248,46 @@ try {
   await send('读取再修改')
   await finish()
   assert(await p.locator('main').evaluate((e) => e.scrollWidth <= e.clientWidth))
+  await p.setViewportSize({width:1180,height:780})
+  await p.getByTitle('切换浅色').click()
+  for(let i=0;i<4;i++){
+    const png=await p.evaluate(i=>{
+      const canvas=document.createElement('canvas')
+      canvas.width=450
+      canvas.height=140
+      const ctx=canvas.getContext('2d')
+      ctx.fillStyle='#0c1222'
+      ctx.fillRect(0,0,450,140)
+      for(let k=0;k<3;k++){
+        ctx.beginPath()
+        ctx.strokeStyle=['#76bcff','#c5eeff','#9cebd9'][k]
+        ctx.lineWidth=3
+        for(let j=0;j<450;j++) ctx.lineTo(j,70+Math.sin(j/(16+i*6)+k)*Math.sin(j/145)*55)
+        ctx.stroke()
+      }
+      return canvas.toDataURL().split(',')[1]
+    },i)
+    await fs.writeFile(path.join(workspace,i+'.png'),Buffer.from(png,'base64'))
+  }
+  await send('查看图组')
+  await finish()
+  const gallery=p.locator('.viewed')
+  await gallery.getByText('已查看 4 张图像').waitFor()
+  await gallery.locator('img').first().evaluate(img=>img.decode())
+  if(process.env.SNAPSHOT) await gallery.screenshot({path:'.playwright/gallery.png'})
+  await gallery.locator('.viewed-title').click()
+  assert.equal(await gallery.locator('img').count(),0)
+  await gallery.locator('.viewed-title').click()
+  await gallery.locator('img').first().click()
+  await text('下一张').click()
+  assert.equal(await p.locator('.zoom').getAttribute('alt'),'1.png')
+  await p.keyboard.press('Escape')
+  await fs.unlink(path.join(workspace,'0.png'))
+  await p.reload()
+  await p.locator('.history button').first().click()
+  await gallery.locator('img').first().evaluate(img=>img.decode())
+  assert.equal(await gallery.locator('img').first().evaluate(img=>img.naturalWidth),450)
+  console.log('通过：工具图组、折叠、放大、切图、源图删除后的历史快照。')
   assert.deepEqual(failures, [])
   console.log('通过：历史、深色模式和手机布局。')
 } catch (e) {

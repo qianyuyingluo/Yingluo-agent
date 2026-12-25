@@ -3,6 +3,7 @@ import { discover, diskKey, scrub, TurnCache } from './model.mjs'
 import { openProject, readEntry, scan, UndoLog } from './workspace.mjs'
 import { pickDirectory } from './native.mjs'
 import { runAgent, Reviews } from './agent.mjs'
+import { openArchive, isId } from './archive.mjs'
 
 const maxBytes = 32 * 1024 * 1024
 async function body(req) {
@@ -24,6 +25,12 @@ export function createAPI(options = {}) {
   const cache = new TurnCache()
   const runs = new Map()
   const grants = new Map()
+  let persistent,
+    transient,
+    reserved = 0
+  function storage(temporary) {
+    return temporary ? (transient ??= openArchive(':memory:')) : (persistent ??= openArchive(options.dataDir))
+  }
   let picking = false
 
   async function serve(req, res) {
@@ -83,17 +90,46 @@ export function createAPI(options = {}) {
         return json({ ok: true })
       }
       if (action === 'stop') {
-        runs.get(data.id)?.abort()
+        runs.get(data.id)?.abort.abort()
+        return json({ ok: true })
+      }
+      if (action === 'window') {
+        const run = runs.get(data.id)
+        if (!run || run.chat !== data.chat) throw Error('当前任务已结束。')
+        if (Number.isFinite(data.windowK)) run.control.windowK = data.windowK
+        if (typeof data.auto === 'boolean') run.control.auto = data.auto
+        if (data.compact) run.control.compact = true
         return json({ ok: true })
       }
       if (action === 'forget') {
         for (const id of data.turns ?? []) cache.forget(id)
         for (const id of data.changes ?? []) undo.forget(id)
+        for (const chat of data.chats ?? []) {
+          if (!isId(chat)) continue
+          grants.delete(chat)
+          for (const run of runs.values()) if (run.chat === chat) run.abort.abort()
+          persistent?.forget(chat)
+          transient?.forget(chat)
+          if (!persistent && !data.temporary) storage(false).forget(chat)
+        }
         return json({ ok: true })
       }
       const project = projects.get(data.project)
-      if (!project && (data.project || action !== 'run')) throw Error('项目未连接，请重新打开文件夹。')
+      if (!project && (data.project || !['run', 'history'].includes(action)))
+        throw Error('项目未连接，请重新打开文件夹。')
       switch (action) {
+        case 'history': {
+          const archive = storage(data.temporary).bind(data.chat, project)
+          for (const m of data.messages ?? []) archive.save(m)
+          for (const s of data.steps ?? []) {
+            if (!['done', 'failed', 'denied'].includes(s.state) || typeof s.label !== 'string') continue
+            archive.record({ ...s, label: scrub(s.label) }, scrub(String(s.output ?? '')), true)
+          }
+          return json({
+            missing: archive.missing(data.ids ?? []),
+            missingSteps: archive.missing(data.stepIds ?? [], 'hint'),
+          })
+        }
         case 'list':
           return json(
             await scan(project, {
@@ -126,7 +162,20 @@ export function createAPI(options = {}) {
           }
           if (!data.id || typeof data.id !== 'string' || runs.has(data.id) || runs.size >= 5)
             throw Error('已有任务正在运行，请稍后再试。')
-          runs.set(data.id, abort)
+          const db = data.indexed ? storage(data.temporary) : undefined
+          const archive = db?.bind(data.chat, project)
+          const messages = archive ? data.messages.map((m) => archive.resolve(m)) : data.messages
+          const control = {}
+          const bank = db
+            ? {
+                daily: () => storage(false).daily() + (transient?.daily() ?? 0) + reserved,
+                reserve: (n) => {
+                  reserved = Math.max(0, reserved + n)
+                },
+                charge: (n) => db.charge(n),
+              }
+            : undefined
+          runs.set(data.id, { abort, control, chat: data.chat })
           res.writeHead(200, {
             'Content-Type': 'application/x-ndjson; charset=utf-8',
             'Cache-Control': 'no-cache, no-store, no-transform',
@@ -141,7 +190,15 @@ export function createAPI(options = {}) {
             await runAgent({
               project,
               config: data.config,
-              messages: data.messages,
+              messages,
+              session: {
+                archive,
+                bank,
+                refs: data.refs,
+                control,
+                manual: data.manual === true,
+                checkpoint: data.checkpoint,
+              },
               permission: data.permission ?? 'ask',
               signal,
               emit,
@@ -168,11 +225,16 @@ export function createAPI(options = {}) {
         json({ error: e.code === 'ENOENT' ? '找不到指定的文件或文件夹。' : scrub(e.message) }, 400)
     }
   }
-  return (req, res, next) => {
+  const middleware = (req, res, next) => {
     res.setHeader('X-Frame-Options', 'DENY')
     res.setHeader('Referrer-Policy', 'no-referrer')
     res.setHeader('X-Content-Type-Options', 'nosniff')
     if (req.url.startsWith('/api/')) return serve(req, res)
     next()
   }
+  middleware.close = () => {
+    persistent?.close()
+    transient?.close()
+  }
+  return middleware
 }

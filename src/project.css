@@ -970,3 +970,69 @@ dialog:has(.zoom) {
 .toggle-tools[aria-expanded='false'] svg {
   transform: rotate(-90deg);
 }
+.viewed {
+  margin: 12px 0;
+  min-width: 0;
+}
+.viewed-title,
+.viewed-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.viewed-title {
+  padding: 4px 0;
+}
+.viewed-title svg {
+  width: 16px;
+  height: 16px;
+}
+.viewed-title[aria-expanded='false'] svg:last-child {
+  transform: rotate(-90deg);
+}
+.viewed-rail {
+  display: flex;
+  gap: 7px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scroll-snap-type: x proximity;
+  padding: 0 0 5px 14px;
+  margin: 8px 0 0 7px;
+  border-left: 1px solid var(--border);
+}
+.viewed-rail button {
+  padding: 0;
+  flex: none;
+  scroll-snap-align: start;
+  scroll-margin-left: 14px;
+  background: var(--side);
+  border-radius: 11px;
+  overflow: hidden;
+  cursor: zoom-in;
+  outline-offset: -2px;
+}
+.viewed-rail img {
+  display: block;
+  height: clamp(86px, 11vw, 118px);
+  min-width: 60px;
+  max-width: min(62vw, 440px);
+  object-fit: contain;
+}
+.viewed-rail button:hover {
+  outline: 2px solid var(--accent);
+}
+.viewed-controls {
+  justify-content: center;
+  margin-top: 12px;
+  gap: 16px;
+}
+.viewed-controls button {
+  padding: 6px 12px;
+  background: var(--side);
+  border-radius: 9px;
+}
+.viewed-controls button:hover {
+  background: var(--hover);
+}

@@ -20,6 +20,7 @@ export default defineConfig({
   plugins: [react(), localAPI()],
   server: {
     host: '127.0.0.1',
+    watch: { ignored: ['**/release/**', '**/.playwright/**'] },
     port: 5180,
     cors: false,
     fs: {

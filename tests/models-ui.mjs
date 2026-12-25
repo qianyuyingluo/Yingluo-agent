@@ -4,6 +4,7 @@ import { createServer } from 'node:http'
 import assert from 'node:assert/strict'
 
 const calls = []
+process.env.YINGLUO_DATA_DIR=':memory:'
 const mock = createServer(async (req, res) => {
   let raw = ''
   for await (const part of req) raw += part

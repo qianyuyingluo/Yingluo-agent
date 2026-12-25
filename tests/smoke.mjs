@@ -3,6 +3,7 @@ import { chromium } from 'playwright'
 import { createServer } from 'vite'
 import { createServer as createMock } from 'node:http'
 const requests = []
+process.env.YINGLUO_DATA_DIR=':memory:'
 const mock = createMock(async (req, res) => {
   let raw = ''
   for await (const chunk of req) raw += chunk

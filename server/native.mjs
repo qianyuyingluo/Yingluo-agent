@@ -43,25 +43,10 @@ export async function pickDirectory(signal) {
     const selection = [
       "$ErrorActionPreference='Stop'",
       '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)',
-      'Add-Type -AssemblyName PresentationFramework',
-      'if ("Microsoft.Win32.OpenFolderDialog" -as [type]) {',
-      '  $picker=New-Object Microsoft.Win32.OpenFolderDialog',
-      '  $picker.Title="选择项目文件夹 · Yingluo"',
-      '  if($picker.ShowDialog()){[Console]::Write($picker.FolderName)}',
-      '} else {',
-      '  Add-Type -AssemblyName System.Windows.Forms',
-      '  $picker=New-Object System.Windows.Forms.FolderBrowserDialog',
-      '  $picker.Description="选择项目文件夹 · Yingluo"',
-      '  if($picker.ShowDialog() -eq "OK"){[Console]::Write($picker.SelectedPath)}',
-      '}',
+      'Add-Type -Path (Join-Path $PWD "server/ProjectPicker.cs") -ReferencedAssemblies System.Windows.Forms,System.Drawing',
+      '[Console]::Write([ProjectPicker]::Pick("选择项目文件夹 · Yingluo"))',
     ].join('\n')
-    const args = ['-STA', ...psArgs(selection)]
-    try {
-      return (await exec('pwsh.exe', args, opts)).stdout.trim()
-    } catch (e) {
-      if (e.code !== 'ENOENT') throw e
-      return (await exec(builtin, args, opts)).stdout.trim()
-    }
+    return (await exec(builtin, ['-STA', ...psArgs(selection)], opts)).stdout.trim()
   }
   try {
     if (process.platform === 'darwin')
